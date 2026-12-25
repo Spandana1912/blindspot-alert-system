@@ -1,0 +1,77 @@
+// collision_prediction.h - finds the car, predicts its arrival time and decides the warning.
+// Used by roadside_unit.ino. The settings come from config.h.
+//
+//   Tracker::update()  ultrasonic reading -> speed and arrival time
+//   Tracker::atBend()  IR sensor detected a car at the bend
+//   decide()           both arrival times -> GREEN, YELLOW (caution) or RED
+#pragma once
+#include <math.h>
+#include <stdint.h>
+#include "config.h"
+
+enum State : uint8_t { GREEN, YELLOW, RED };
+
+struct Tracker {
+  static const int N = 8;
+  float d[N]; uint32_t t[N];
+  int n = 0, miss = 0, jump = 0;
+  bool approach = false, everApproach = false, present = false;
+  uint32_t holdUntil = 0, lastApproach = 0;
+  float speed = 0, tta = NO_TTA, range = MAX_RANGE;
+
+  void push(float cm, uint32_t now) {
+    if (n == 0) approach = cm > FAR_START || (everApproach && now - lastApproach < 1000);
+    if (n == N) {
+      for (int i = 1; i < N; i++) { d[i-1] = d[i]; t[i-1] = t[i]; }
+      n--;
+    }
+    d[n] = cm; t[n] = now; n++;
+  }
+
+  // Speed in cm/s from the last 8 readings (positive = coming closer)
+  float slope() {
+    if (n < 4) return 0;
+    float mt = 0, md = 0, a = 0, b = 0;
+    for (int i = 0; i < n; i++) { mt += (t[i]-t[0]) / 1000.0f; md += d[i]; }
+    mt /= n; md /= n;
+    for (int i = 0; i < n; i++) {
+      float x = (t[i]-t[0]) / 1000.0f - mt;
+      a += x * (d[i]-md); b += x * x;
+    }
+    return b > 0 ? -a / b : 0;
+  }
+
+  void update(float cm, uint32_t now) {
+    bool ok = cm >= 2 && cm <= range;
+    if (ok && n > 0 && fabsf(cm - d[n-1]) > 10) {   // sudden jump = bad reading
+      if (++jump < 3) ok = false; else { n = 0; jump = 0; }
+    } else if (ok) jump = 0;
+
+    if (ok) {
+      miss = 0; push(cm, now);
+      speed = slope(); tta = NO_TTA;
+      if (!approach) present = false;
+      else if (cm <= NEAR_CM) { present = true; tta = 0; holdUntil = now + HOLD_MS; }
+      else if (speed < -5) present = false;         // driving away
+      else if (n >= 3) { present = true; if (speed > 3) tta = cm / speed; }   // 3 readings = a real car
+      if (present) { everApproach = true; lastApproach = now; }
+    } else if (++miss > 4) {                        // car no longer seen
+      n = 0; speed = 0;
+      present = (int32_t)(holdUntil - now) > 0;
+      tta = present ? 0 : NO_TTA;
+    }
+  }
+
+  void atBend(uint32_t now) {                       // called when the IR sensor detects a car
+    present = true; tta = 0; holdUntil = now + HOLD_MS;
+    everApproach = true; lastApproach = now;
+  }
+};
+
+State decide(bool minePresent, float mineTTA, bool peerPresent, float peerTTA,
+             bool linkOK, bool wet) {
+  if (!linkOK) return YELLOW;
+  float need = wet ? T_WET : T_DRY;
+  if (minePresent && peerPresent && mineTTA < need && peerTTA < need) return RED;
+  return peerPresent ? YELLOW : GREEN;
+}

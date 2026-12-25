@@ -1,0 +1,96 @@
+// ble_communication.h - sends and receives the warning data by Bluetooth LE.
+// Used by roadside_unit.ino only when USE_BLE is 1 in config.h.
+//
+// No pairing or connection: each board advertises its data and scans for the other.
+// Message (4 bytes, sent as BLE service data under BLE_SERVICE_UUID):
+//   byte 0    board ID, 'A' or 'B'
+//   byte 1    bit 0 = car present, bit 1 = wet road, bits 2-3 = state (0 green, 1 caution, 2 red)
+//   byte 2-3  arrival time in tenths of a second (low byte first), 65535 = not known
+#pragma once
+#include <Arduino.h>
+#include <BLEDevice.h>
+#include <BLEUtils.h>
+#include <BLEScan.h>
+#include <BLEAdvertising.h>
+#include "config.h"
+
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+typedef String BleBytes;
+#else
+typedef std::string BleBytes;
+#endif
+
+const uint32_t BLE_SEND_MS = 100;       // update the message every 100 ms
+const uint32_t BLE_SCAN_SECONDS = 5;    // then restart the scan to free memory
+
+typedef void (*BleMessageHandler)(char id, bool present, bool wet, uint8_t state, float tta);
+
+static BleMessageHandler bleHandler = nullptr;
+static volatile bool bleScanEnded = false;
+
+inline void blePack(uint8_t *b, char id, bool present, bool wet, uint8_t state, float tta) {
+  uint16_t t = tta >= NO_TTA ? 65535 : (uint16_t)(tta * 10 + 0.5f);
+  b[0] = id;
+  b[1] = (present ? 1 : 0) | (wet ? 2 : 0) | (state << 2);
+  b[2] = t & 0xFF;
+  b[3] = t >> 8;
+}
+
+inline void bleUnpack(const uint8_t *b, BleMessageHandler handler) {
+  uint16_t t = b[2] | (b[3] << 8);
+  handler((char)b[0], b[1] & 1, b[1] & 2, (b[1] >> 2) & 3, t == 65535 ? NO_TTA : t / 10.0f);
+}
+
+class BleReceiver : public BLEAdvertisedDeviceCallbacks {
+  void onResult(BLEAdvertisedDevice device) override {
+    if (!device.haveServiceData()) return;
+    if (!device.getServiceDataUUID().equals(BLEUUID(BLE_SERVICE_UUID))) return;
+    BleBytes data = device.getServiceData();
+    if (data.length() != 4) return;
+    uint8_t b[4];
+    for (int i = 0; i < 4; i++) b[i] = (uint8_t)data[i];
+    bleUnpack(b, bleHandler);
+  }
+};
+
+inline void bleScanDone(BLEScanResults) { bleScanEnded = true; }
+
+// Call once in setup()
+inline void bleBegin(BleMessageHandler handler) {
+  bleHandler = handler;
+  BLEDevice::init("");
+  BLEAdvertising *adv = BLEDevice::getAdvertising();
+  adv->setScanResponse(false);
+  adv->setMinInterval(0x20);            // 20 ms (units of 0.625 ms)
+  adv->setMaxInterval(0x40);            // 40 ms
+  BLEScan *scan = BLEDevice::getScan();
+  scan->setAdvertisedDeviceCallbacks(new BleReceiver(), true);   // true = report every message
+  scan->setActiveScan(false);
+  scan->setInterval(100);               // ms
+  scan->setWindow(60);                  // listen 60 ms of every 100 ms, leaving time to send
+  scan->start(BLE_SCAN_SECONDS, bleScanDone, false);
+}
+
+// Call in every loop cycle
+inline void bleSend(char id, bool present, bool wet, uint8_t state, float tta) {
+  if (bleScanEnded) {
+    bleScanEnded = false;
+    BLEDevice::getScan()->clearResults();
+    BLEDevice::getScan()->start(BLE_SCAN_SECONDS, bleScanDone, false);
+  }
+  static uint32_t lastSend = 0;
+  static bool advertising = false;
+  if (advertising && millis() - lastSend < BLE_SEND_MS) return;
+  lastSend = millis();
+
+  uint8_t b[4];
+  blePack(b, id, present, wet, state, tta);
+  BleBytes data;
+  for (int i = 0; i < 4; i++) data += (char)b[i];
+
+  BLEAdvertisementData message;
+  message.setFlags(0x06);
+  message.setServiceData(BLEUUID(BLE_SERVICE_UUID), data);
+  BLEDevice::getAdvertising()->setAdvertisementData(message);
+  if (!advertising) { BLEDevice::getAdvertising()->start(); advertising = true; }
+}

@@ -1,0 +1,33 @@
+// config.h - pins and settings shared by both roadside boards (A and B).
+// Keep this file in the same folder as roadside_unit.ino.
+#pragma once
+#include <stdint.h>
+
+// ---------- Pins (same on both boards) ----------
+const int PIN_TRIG   = 5;     // HC-SR04 TRIG
+const int PIN_ECHO   = 18;    // HC-SR04 ECHO, through the 1k + 2k divider
+const int PIN_IR     = 19;    // IR module OUT (LOW = object detected)
+const int PIN_GREEN  = 26;    // green LED, 220 ohm (board A)
+const int PIN_RED    = 27;    // red LED, 220 ohm (board A)
+const int PIN_BUZZER = 25;    // buzzer through BC547 (board A)
+
+// ---------- Road setting ----------
+#define WET_ROAD 0            // 0 = dry, 1 = wet. Set it on board A; B follows A
+
+// ---------- Detection ----------
+const float    MAX_RANGE = 120;            // cm of road watched
+const float    NEAR_CM   = 25;             // closer than this = at the bend
+const float    FAR_START = 30;             // a new car must first appear beyond this (cm)
+const float    T_DRY = 4.0, T_WET = 4.7;   // warning time in seconds
+const uint32_t HOLD_MS   = 1500;           // remember a car at the bend for this long
+const float    NO_TTA    = 999;            // means "no arrival time known"
+
+// ---------- Wireless ----------
+#define USE_BLE 0             // 0 = ESP-NOW, 1 = Bluetooth LE. Must be the same on both boards
+const uint32_t CYCLE_MS     = 50;                     // sense and decide every 50 ms
+const uint32_t LINK_TIMEOUT = USE_BLE ? 1000 : 500;   // ms without a message = link lost
+const uint8_t  WIFI_CHANNEL = 1;                      // ESP-NOW only
+const uint8_t  MAGIC        = 0xB6;                   // marks messages of this project
+
+// UUID that marks this project's Bluetooth messages (used only when USE_BLE is 1)
+#define BLE_SERVICE_UUID "84424454-4822-493b-90e2-8dda479a05c0"
